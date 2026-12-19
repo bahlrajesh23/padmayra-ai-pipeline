@@ -1,11 +1,13 @@
 """
 Playwright Automation for Instagram/Facebook Posting via Meta Business Suite.
 Automates the manual posting flow: login → composer → upload → caption → publish.
+Supports headless mode with cookie-based authentication for CI/CD.
 """
 from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -31,18 +33,22 @@ class PostResult:
 class MetaBusinessSuitePoster:
     """
     Automates posting to Instagram and Facebook via Meta Business Suite.
-    Uses Playwright to control Chrome with persistent profile (keeps login session).
+    Supports:
+    - Persistent profile mode (local development)
+    - Headless mode with cookie injection (CI/CD)
     """
 
     def __init__(
         self,
         chrome_user_data_dir: Optional[Path] = None,
-        headless: bool = False,  # Must be False for Meta login/2FA
+        headless: bool = False,
         slow_mo: int = 500,
+        cookies_json: Optional[str] = None,  # JSON string of cookies for headless auth
     ):
         self.chrome_user_data_dir = chrome_user_data_dir or Path.home() / "AppData" / "Local" / "PadmayraMetaProfile"
         self.headless = headless
         self.slow_mo = slow_mo
+        self.cookies_json = cookies_json or os.getenv("META_COOKIES_JSON")
         self.browser: Optional[Browser] = None
         self.context: Optional[BrowserContext] = None
         self.page: Optional[Page] = None
@@ -55,6 +61,122 @@ class MetaBusinessSuitePoster:
         # Account identifiers (from your doc)
         self.ig_account_name = "padmayra.weave"
         self.fb_page_name = "Padmayra Page"
+
+    async def __aenter__(self):
+        await self.start()
+        return self
+
+    async def __aexit__(self, exc_type, exc_val, exc_tb):
+        await self.close()
+
+    async def start(self):
+        """Launch Chrome with persistent profile or headless with cookies."""
+        logger.info(f"Starting Chrome (headless={self.headless})...")
+
+        self.playwright = await async_playwright().start()
+
+        if self.headless and self.cookies_json:
+            # Headless mode with cookie injection (CI/CD)
+            self.context = await self.playwright.chromium.launch_persistent_context(
+                user_data_dir="/tmp/padmayra_meta_profile",
+                headless=True,
+                slow_mo=0,
+                args=[
+                    "--disable-blink-features=AutomationControlled",
+                    "--disable-web-security",
+                    "--no-sandbox",
+                    "--disable-dev-shm-usage",
+                ],
+                viewport={"width": 1366, "height": 768},
+            )
+            self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
+
+            # Inject cookies for authentication
+            await self._inject_cookies()
+            logger.info("Headless Chrome started with injected cookies")
+
+        else:
+            # Persistent profile mode (local development)
+            self.chrome_user_data_dir.mkdir(parents=True, exist_ok=True)
+            logger.info(f"Starting Chrome with profile: {self.chrome_user_data_dir}")
+
+            self.context = await self.playwright.chromium.launch_persistent_context(
+                user_data_dir=str(self.chrome_user_data_dir),
+                headless=self.headless,
+                slow_mo=self.slow_mo,
+                args=[
+                    "--disable-blink-features=AutomationControlled",
+                    "--disable-web-security",
+                    "--no-sandbox",
+                ],
+                viewport={"width": 1366, "height": 768},
+            )
+            self.page = self.context.pages[0] if self.context.pages else await self.context.new_page()
+            logger.info("Chrome started with persistent profile")
+
+        # Stealth: hide webdriver property
+        await self.page.add_init_script("""
+            Object.defineProperty(navigator, 'webdriver', { get: () => undefined });
+        """)
+
+    async def _inject_cookies(self):
+        """Inject cookies from JSON string for headless authentication."""
+        if not self.cookies_json:
+            logger.warning("No cookies provided for headless mode")
+            return
+
+        try:
+            cookies = json.loads(self.cookies_json)
+            # Filter cookies for facebook.com domain
+            fb_cookies = [
+                {**c, "domain": ".facebook.com"} if not c.get("domain", "").startswith(".") else c
+                for c in cookies
+                if "facebook.com" in c.get("domain", "") or "business.facebook.com" in c.get("domain", "")
+            ]
+            if fb_cookies:
+                await self.context.add_cookies(fb_cookies)
+                logger.info(f"Injected {len(fb_cookies)} cookies for authentication")
+            else:
+                logger.warning("No valid Facebook cookies found in provided JSON")
+        except Exception as e:
+            logger.error(f"Failed to inject cookies: {e}")
+
+    async def close(self):
+        """Close browser and cleanup."""
+        if self.context:
+            await self.context.close()
+        if self.playwright:
+            await self.playwright.stop()
+        logger.info("Browser closed")
+
+    async def ensure_logged_in(self) -> bool:
+        """Navigate to Business Suite and ensure we're logged in."""
+        logger.info("Navigating to Meta Business Suite...")
+        await self.page.goto(self.base_url, wait_until="networkidle", timeout=60000)
+
+        # Check if login is needed
+        if await self._is_login_page():
+            if self.headless:
+                logger.error("Headless mode: Not logged in and cannot perform interactive login")
+                logger.error("Ensure META_COOKIES_JSON is set with valid session cookies")
+                return False
+            else:
+                logger.warning("Login required. Please log in manually in the browser window.")
+                logger.info("Waiting for login to complete (check for 2FA)...")
+                await self.page.wait_for_url("**/business.facebook.com/**", timeout=300000)
+                logger.info("Login detected!")
+
+        # Verify we're in Business Suite
+        await self.page.wait_for_selector('[data-testid="composer-button"], [aria-label*="Create"], [aria-label*="composer"]', timeout=30000)
+        logger.info("Successfully in Meta Business Suite")
+        return True
+
+    async def _is_login_page(self) -> bool:
+        """Check if we're on a login page."""
+        url = self.page.url
+        return any(x in url for x in ["login", "checkpoint", "auth", "facebook.com/login"])
+
+    # ... (rest of the methods remain the same)
 
     async def __aenter__(self):
         await self.start()
@@ -548,3 +670,73 @@ async def post_multiple_carousels(
                 # Continue with next carousel
 
     return results
+
+
+# ─── CLI Entry Point ───
+
+def main():
+    """CLI for automated posting to Instagram/Facebook."""
+    import argparse
+    import sys
+
+    parser = argparse.ArgumentParser(
+        description="Padmayra Auto-Poster: Automatically post carousels to Instagram/Facebook via Meta Business Suite"
+    )
+    parser.add_argument("platform", choices=["instagram", "facebook", "both"], help="Target platform")
+    parser.add_argument("carousel_dirs", nargs="+", type=Path, help="Path(s) to carousel directory(ies)")
+    parser.add_argument("--headless", action="store_true", help="Run in headless mode (requires META_COOKIES_JSON)")
+    parser.add_argument("--delay", type=int, default=900, help="Delay between posts in seconds (default: 900)")
+    parser.add_argument("--max-per-day", type=int, default=50, help="Max posts per day (default: 50)")
+    parser.add_argument("--log-level", default="INFO", choices=["DEBUG", "INFO", "WARNING", "ERROR"])
+    args = parser.parse_args()
+
+    # Setup logging
+    logging.basicConfig(
+        level=getattr(logging, args.log_level),
+        format="%(asctime)s | %(levelname)-8s | %(name)s | %(message)s",
+        datefmt="%H:%M:%S",
+    )
+
+    # Map platform
+    platform_map = {
+        "instagram": PostingPlatform.INSTAGRAM,
+        "facebook": PostingPlatform.FACEBOOK,
+        "both": None,  # Handle separately
+    }
+    platform = platform_map[args.platform]
+
+    async def run():
+        if args.platform == "both":
+            # Post to Instagram first, then Facebook
+            for p in [PostingPlatform.INSTAGRAM, PostingPlatform.FACEBOOK]:
+                logger.info(f"\n{'='*50}")
+                logger.info(f"POSTING TO {p.value.upper()}")
+                logger.info(f"{'='*50}")
+                results = await post_multiple_carousels(
+                    carousel_dirs=args.carousel_dirs,
+                    platform=p,
+                    delay_between_posts=args.delay,
+                    max_per_day=args.max_per_day,
+                    headless=args.headless,
+                )
+                _print_results(results)
+        else:
+            results = await post_multiple_carousels(
+                carousel_dirs=args.carousel_dirs,
+                platform=platform,
+                delay_between_posts=args.delay,
+                max_per_day=args.max_per_day,
+                headless=args.headless,
+            )
+            _print_results(results)
+
+    def _print_results(results: List[PostResult]):
+        for r in results:
+            status = "✅" if r.success else "❌"
+            logger.info(f"{status} {r.carousel_dir} -> {r.post_url or r.error}")
+
+    asyncio.run(run())
+
+
+if __name__ == "__main__":
+    main()
