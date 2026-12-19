@@ -1,0 +1,69 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.pytest_cache/
+.coverage
+htmlcov/
+.tox/
+.venv/
+venv/
+env/
+ENV/
+
+# Virtual environments
+.pdm/
+.pdm.toml
+
+# IDE
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Environment files (never commit secrets!)
+.env
+.env.local
+.env.*.local
+
+# Logs
+*.log
+logs/
+padmayra_data/logs/
+
+# Data directories (generated content)
+padmayra_data/
+card/
+*.jpg
+*.png
+*.webp
+
+# Database
+*.db
+*.sqlite
+*.sqlite3
+
+# Ollama models (huge, downloaded separately)
+.ollama/
+
+# Build artifacts
+dist/
+build/
+*.egg-info/
+
+# Temporary files
+*.tmp
+*.temp
+test_*.jpg
+test_*.png
+test_poster.jpg
+test_carousel/
+
+# OS specific
+*.pyc

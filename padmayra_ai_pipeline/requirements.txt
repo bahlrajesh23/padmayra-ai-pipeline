@@ -1,0 +1,28 @@
+# Padmayra AI Pipeline — Free-tier dependencies
+# Core
+httpx>=0.27.0
+pillow>=10.0.0
+python-dotenv>=1.0.0
+
+# Web framework (for webhook receiver)
+fastapi>=0.100.0
+uvicorn>=0.23.0
+python-multipart>=0.0.6
+
+# Database
+psycopg2-binary>=2.9.0
+
+# Image hashing for duplicate detection
+imagehash>=4.3.1
+
+# Optional: CLIP embeddings for semantic duplicate detection
+# clip-by-openai>=1.0.1  # Requires torch
+# torch>=2.0.0           # CPU version: pip install torch --index-url https://download.pytorch.org/whl/cpu
+
+# Optional: For local Ollama vision models
+# ollama>=0.3.0          # Python client (or use httpx directly as implemented)
+
+# Development
+pytest>=7.4.0
+black>=23.0.0
+ruff>=0.1.0
