@@ -1,0 +1,25 @@
+# Cloudflare Worker configuration for Padmayra Webhook Receiver
+# Deploy with: npx wrangler deploy
+
+name = "padmayra-webhook"
+main = "cloudflare-worker.js"
+compatibility_date = "2024-12-19"
+compatibility_flags = ["nodejs_compat"]
+
+# Environment variables (set via wrangler secret put or dashboard)
+[vars]
+# WhatsApp Business API
+CATALOGUE_PHONES = "918085962825"  # Kanchan's number
+# GitHub
+GITHUB_REPO = "YOUR_USERNAME/padmayra-ai-pipeline"
+
+# R2 Bucket for storing source photos
+[[r2_buckets]]
+binding = "PADMAYRA_BUCKET"
+bucket_name = "padmayra-source-photos"
+
+# Secrets (run: npx wrangler secret put SECRET_NAME)
+# WHATSAPP_VERIFY_TOKEN = "padmayra_verify_2026"
+# WHATSAPP_ACCESS_TOKEN = "your_whatsapp_access_token"
+# META_APP_SECRET = "your_meta_app_secret"
+# GITHUB_TOKEN = "ghp_xxxxxxxxxxxx"  # GitHub PAT with repo scope

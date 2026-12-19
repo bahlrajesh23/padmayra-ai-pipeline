@@ -3,7 +3,20 @@
 **Free-tier, open-source pipeline for saree catalogue automation:**
 WhatsApp → Vision AI → Catalogue → Posters → Carousels → Instagram/Facebook
 
-Runs entirely on **free tiers**: Groq (vision), Ollama (local logic), Gemini free tier, local image processing.
+Runs entirely on **free tiers**: 
+- **GitHub Actions** (2,000 min/mo free) + **Groq/Gemini APIs** (free tiers) — **NO server needed**
+- Or **Hostinger VPS** + **Ollama local** for full control
+
+---
+
+## ☁️ Deployment Options
+
+| Option | Cost | Best For | Setup Time |
+|--------|------|----------|------------|
+| **GitHub Actions** 🆓 | **$0/month** | Hands-off, auto-scaling, no server | 15 min |
+| **Hostinger VPS** | ~$15-25/mo | Full control, webhook receiver, local models | 30 min |
+
+> **Recommendation:** Start with **GitHub Actions** — zero cost, zero maintenance, runs daily automatically.
 
 ---
 
@@ -144,6 +157,52 @@ python -m padmayra_ai_pipeline duplicates
 # Export catalogue backup
 python -m padmayra_ai_pipeline export -o catalogue_backup.json
 ```
+
+---
+
+## ☁️ GitHub Actions Deployment (FREE - No Server!)
+
+Run the pipeline **automatically daily** on GitHub Actions free tier (2,000 min/mo).
+
+### Quick Setup
+
+1. **Push to GitHub**
+   ```bash
+   git remote add origin https://github.com/YOUR_USERNAME/padmayra-ai-pipeline.git
+   git push -u origin master
+   ```
+
+2. **Add Secrets** (Settings → Secrets → Actions)
+   | Secret | Required | Source |
+   |--------|----------|--------|
+   | `GROQ_API_KEY` | ✅ | console.groq.com |
+   | `GEMINI_API_KEY` | ✅ | aistudio.google.com |
+   | `WHATSAPP_VERIFY_TOKEN` | For webhook | Any string |
+   | `WHATSAPP_ACCESS_TOKEN` | For webhook | Meta Developer Console |
+   | `CATALOGUE_PHONES` | For webhook | `918085962825` |
+
+3. **Enable Workflow**
+   - Actions tab → Enable workflows
+   - Runs daily at 6 AM UTC automatically
+   - Or manual: Actions → Padmayra Daily Pipeline → Run workflow
+
+4. **Download Artifacts**
+   - Actions → Run → Artifacts → `padmayra-output-<run_id>.zip`
+   - Contains: posters, carousels, captions, contact sheets
+
+### Webhook Automation (Optional)
+Deploy **Cloudflare Worker** (free, 100k req/day) to receive WhatsApp photos → trigger GitHub Actions:
+```bash
+cd webhook-receiver
+wrangler secret put WHATSAPP_VERIFY_TOKEN
+wrangler secret put WHATSAPP_ACCESS_TOKEN
+wrangler secret put GITHUB_TOKEN    # GitHub PAT with repo scope
+wrangler secret put GITHUB_REPO     # username/repo
+wrangler deploy
+```
+Set WhatsApp webhook URL to: `https://padmayra-webhook.YOUR_SUBDOMAIN.workers.dev/webhook/whatsapp`
+
+See [GITHUB_ACTIONS_DEPLOY.md](GITHUB_ACTIONS_DEPLOY.md) for complete guide.
 
 ---
 

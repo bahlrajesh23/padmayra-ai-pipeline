@@ -1,0 +1,260 @@
+# Padmayra AI Pipeline - GitHub Actions Workflow
+# Runs entirely on GitHub Actions free tier (2000 min/month private, unlimited public)
+# Uses Groq + Gemini APIs (free tiers) - NO local Ollama needed
+
+name: Padmayra Daily Pipeline
+
+on:
+  # Daily at 6 AM UTC (adjust for your timezone)
+  schedule:
+    - cron: '0 6 * * *'
+
+  # Manual trigger with options
+  workflow_dispatch:
+    inputs:
+      limit:
+        description: 'Max new photos to process'
+        required: false
+        default: '20'
+        type: string
+      skip_posters:
+        description: 'Skip poster generation'
+        required: false
+        default: 'false'
+        type: boolean
+      skip_carousels:
+        description: 'Skip carousel generation'
+        required: false
+        default: 'false'
+        type: boolean
+      force_reanalyze:
+        description: 'Force re-analyze all records'
+        required: false
+        default: 'false'
+        type: boolean
+
+  # Trigger from webhook receiver (external service)
+  repository_dispatch:
+    types: [new_whatsapp_photo]
+
+permissions:
+  contents: read
+  actions: write  # For uploading artifacts
+
+env:
+  # Configured in GitHub repo Settings → Secrets → Actions
+  GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+  GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+  WHATSAPP_VERIFY_TOKEN: ${{ secrets.WHATSAPP_VERIFY_TOKEN }}
+  WHATSAPP_ACCESS_TOKEN: ${{ secrets.WHATSAPP_ACCESS_TOKEN }}
+  CATALOGUE_PHONES: ${{ secrets.CATALOGUE_PHONES }}
+  DATABASE_URL: ${{ secrets.DATABASE_URL }}
+  PADMAYRA_BASE_PATH: /home/runner/work/padmayra/padmayra_data
+
+jobs:
+  # ─── Main Pipeline Job ───
+  pipeline:
+    name: Run Pipeline
+    runs-on: ubuntu-latest
+    timeout-minutes: 180  # 3 hours max
+
+    steps:
+      # 1. Checkout code
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0  # Need history for git operations
+
+      # 2. Setup Python
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+          cache: 'pip'
+          cache-dependency-path: padmayra_ai_pipeline/requirements.txt
+
+      # 3. Install system dependencies (Chrome for Playwright, PostgreSQL client)
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y \
+            chromium-browser \
+            libnss3 libnspr4 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 \
+            libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 \
+            libgbm1 libasound2 libpango-1.0-0 libcairo2 \
+            postgresql-client \
+            fonts-dejavu-core \
+            imagemagick
+
+      # 4. Cache pip + Playwright browsers
+      - name: Cache Playwright browsers
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('padmayra_ai_pipeline/requirements.txt') }}
+
+      # 5. Install Python dependencies
+      - name: Install Python dependencies
+        working-directory: padmayra_ai_pipeline
+        run: |
+          pip install --upgrade pip
+          pip install -r requirements.txt
+          playwright install chromium --with-deps
+
+      # 6. Setup data directories
+      - name: Setup data directories
+        run: |
+          mkdir -p ${{ env.PADMAYRA_BASE_PATH }}/card/carousels/mah_src
+          mkdir -p ${{ env.PADMAYRA_BASE_PATH }}/card/out3
+          mkdir -p ${{ env.PADMAYRA_BASE_PATH }}/card/out
+          mkdir -p ${{ env.PADMAYRA_BASE_PATH }}/card/carousels
+          mkdir -p ${{ env.PADMAYRA_BASE_PATH }}/logs
+
+      # 7. Download source photos from external storage (if any)
+      # Option A: From GitHub Artifacts (previous run)
+      - name: Restore source photos from cache
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.PADMAYRA_BASE_PATH }}/card/carousels/mah_src
+          key: padmayra-source-photos-${{ github.run_id }}
+          restore-keys: |
+            padmayra-source-photos-
+
+      # Option B: From cloud storage (configure rclone for R2/S3/GCS)
+      # - name: Sync from Cloudflare R2
+      #   run: rclone sync r2:padmayra-source ${{ env.PADMAYRA_BASE_PATH }}/card/carousels/mah_src
+
+      # 8. Initialize Database (PostgreSQL)
+      - name: Initialize Database
+        working-directory: padmayra_ai_pipeline
+        run: |
+          python -c "
+          from database import init_db
+          init_db()
+          print('Database initialized')
+          "
+
+      # 9. Run Pipeline (GitHub Actions optimized - API only, no Ollama)
+      - name: Run Padmayra Pipeline
+        working-directory: padmayra_ai_pipeline
+        env:
+          LIMIT: ${{ github.event.inputs.limit || '20' }}
+          SKIP_POSTERS: ${{ github.event.inputs.skip_posters || 'false' }}
+          SKIP_CAROUSELS: ${{ github.event.inputs.skip_carousels || 'false' }}
+          FORCE_REANALYZE: ${{ github.event.inputs.force_reanalyze || 'false' }}
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+        run: |
+          python run_github.py \
+            --limit ${{ env.LIMIT }} \
+            ${{ env.SKIP_POSTERS == 'true' && '--skip-posters' || '' }} \
+            ${{ env.SKIP_CAROUSELS == 'true' && '--skip-carousels' || '' }} \
+            ${{ env.FORCE_REANALYZE == 'true' && '--force-reanalyze' || '' }}
+
+      # 10. Upload generated artifacts (posters, carousels, logs)
+      - name: Upload Pipeline Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: padmayra-output-${{ github.run_id }}
+          path: |
+            ${{ env.PADMAYRA_BASE_PATH }}/card/out3/
+            ${{ env.PADMAYRA_BASE_PATH }}/card/out/
+            ${{ env.PADMAYRA_BASE_PATH }}/card/carousels/
+            ${{ env.PADMAYRA_BASE_PATH }}/logs/
+          retention-days: 30
+
+      # 11. Cache source photos for next run
+      - name: Cache source photos
+        uses: actions/cache@v4
+        with:
+          path: ${{ env.PADMAYRA_BASE_PATH }}/card/carousels/mah_src
+          key: padmayra-source-photos-${{ github.run_id }}
+
+      # 12. Summary
+      - name: Pipeline Summary
+        if: always()
+        run: |
+          echo "## Padmayra Pipeline Run #${{ github.run_number }}" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "**Trigger:** ${{ github.event_name }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Status:** ${{ job.status }}" >> $GITHUB_STEP_SUMMARY
+          echo "**Duration:** ${{ job.duration }}s" >> $GITHUB_STEP_SUMMARY
+          echo "" >> $GITHUB_STEP_SUMMARY
+          echo "### Outputs" >> $GITHUB_STEP_SUMMARY
+          ls -la ${{ env.PADMAYRA_BASE_PATH }}/card/out3/ 2>/dev/null | head -20 >> $GITHUB_STEP_SUMMARY || true
+          ls -la ${{ env.PADMAYRA_BASE_PATH }}/card/carousels/ 2>/dev/null | head -20 >> $GITHUB_STEP_SUMMARY || true
+
+  # ─── Webhook Receiver Job (Optional - runs as separate service) ───
+  # Note: GitHub Actions cannot receive incoming HTTP webhooks directly.
+  # Use a separate free service (Cloudflare Worker, Railway, Render) for webhook → repository_dispatch
+  webhook-receiver:
+    name: Webhook Receiver (External)
+    runs-on: ubuntu-latest
+    if: false  # Disabled - deploy separately
+    steps:
+      - name: Info
+        run: |
+          echo "Webhook receiver should run on external free tier:"
+          echo "  - Cloudflare Workers (free, 100k req/day)"
+          echo "  - Railway (free tier)"
+          echo "  - Render (free tier)"
+          echo "  - Fly.io (free allowance)"
+          echo ""
+          echo "It receives WhatsApp webhook → calls GitHub API:"
+          echo "  POST https://api.github.com/repos/OWNER/REPO/dispatches"
+          echo "  Body: {event_type: 'new_whatsapp_photo'}"
+
+  # ─── Deploy to Hostinger (Optional) ───
+  deploy-hostinger:
+    name: Deploy to Hostinger VPS
+    runs-on: ubuntu-latest
+    needs: pipeline
+    if: github.event_name == 'workflow_dispatch' && github.event.inputs.deploy == 'true'
+    steps:
+      - name: Deploy via SSH
+        uses: appleboy/ssh-action@v1
+        with:
+          host: ${{ secrets.HOSTINGER_HOST }}
+          username: ${{ secrets.HOSTINGER_USER }}
+          key: ${{ secrets.HOSTINGER_SSH_KEY }}
+          script: |
+            cd /home/padmayra/padmayra_ai_pipeline
+            git pull origin master
+            source venv/bin/activate
+            pip install -r requirements.txt
+            python -m padmayra_ai_pipeline run --limit 50
+
+  # ─── Notify (Optional) ───
+  notify:
+    name: Send Notification
+    runs-on: ubuntu-latest
+    needs: pipeline
+    if: always()
+    steps:
+      - name: Send Telegram Notification
+        if: ${{ secrets.TELEGRAM_BOT_TOKEN != '' && secrets.TELEGRAM_CHAT_ID != '' }}
+        run: |
+          STATUS="${{ needs.pipeline.result }}"
+          curl -s -X POST "https://api.telegram.org/bot${{ secrets.TELEGRAM_BOT_TOKEN }}/sendMessage" \
+            -d chat_id="${{ secrets.TELEGRAM_CHAT_ID }}" \
+            -d text="🎨 Padmayra Pipeline: $STATUS
+            Run: #${{ github.run_number }}
+            Trigger: ${{ github.event_name }}
+            Artifacts: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}"
+
+      - name: Send Email (GitHub Actions built-in)
+        if: failure()
+        uses: dawidd6/action-send-mail@v3
+        with:
+          server_address: smtp.gmail.com
+          server_port: 465
+          username: ${{ secrets.EMAIL_USERNAME }}
+          password: ${{ secrets.EMAIL_PASSWORD }}
+          subject: "❌ Padmayra Pipeline Failed - Run #${{ github.run_number }}"
+          to: ${{ secrets.NOTIFICATION_EMAIL }}
+          from: Padmayra Bot
+          body: |
+            Pipeline failed!
+            Run: #${{ github.run_number }}
+            URL: https://github.com/${{ github.repository }}/actions/runs/${{ github.run_id }}
+            Check logs for details.
